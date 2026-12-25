@@ -47,7 +47,7 @@ jobs:
             --vendor bandsaw --description "帯鋸 打音監視" \
             --input build --main-jar bandsaw-pc.jar --main-class jp.bandsaw.pc.Main \
             --icon pc/icon.ico \
-            --add-modules java.desktop,java.logging,jdk.charsets,jdk.localedata \
+            --add-modules java.desktop,java.logging,jdk.charsets,jdk.localedata,jdk.crypto.ec \
             --jlink-options "--strip-debug --no-header-files --no-man-pages" \
             --java-options "-Dfile.encoding=UTF-8" \
             --dest dist
@@ -82,7 +82,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete pc --cleanup-tag -y || true
-          gh release create pc bandsaw-pc-win64.zip \
+          echo "1.0.${{ github.run_number }}" > pc-version.txt
+          gh release create pc bandsaw-pc-win64.zip pc-version.txt \
             --title "帯鋸打音モニター PC版 1.0.${{ github.run_number }}" \
             --notes "Windows 版。bandsaw-pc-win64.zip を展開して BandsawMonitor.exe を起動してください（Java 実行環境・ffmpeg 同梱）。" \
             --latest=false

@@ -239,6 +239,12 @@ public class MainActivity extends Activity {
         });
         root.addView(batteryBtn, lp(-1, -2, 0, 10));
 
+        Button updateBtn = button("アプリの更新", Ui.PANEL2, Ui.FG);
+        updateBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        updateBtn.setOnClickListener(v -> Updater.check(this));
+        root.addView(updateBtn, lp(-1, -2, 0, 10));
+        Updater.peek(this, name -> { updateBtn.setText("⬆ 更新あり " + name); updateBtn.setTextColor(Ui.WARN); });
+
         // グラフ
         LinearLayout gcard = section(root, "推移");
         baseTv = tv("", 12, Ui.MUTED, false);

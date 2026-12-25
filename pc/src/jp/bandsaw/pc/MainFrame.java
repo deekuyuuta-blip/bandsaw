@@ -171,6 +171,11 @@ public final class MainFrame extends JFrame {
         row2.add(testB);
         left.add(align(Widgets.fixHeight(row2, 44)));
         left.add(Box.createVerticalStrut(8));
+        Widgets.FlatButton updB = Widgets.button("アプリの更新", Theme.PANEL2, Theme.FG);
+        updB.addActionListener(a -> Updater.check(this));
+        left.add(align(Widgets.fixHeight(updB, 40)));
+        Updater.peek(v -> { updB.setText("⬆ 更新あり " + v); updB.setForeground(Theme.WARN); });
+        left.add(Box.createVerticalStrut(8));
         quitLinkB = Widgets.button("", Theme.PANEL2, Theme.MUTED);
         quitLinkB.setVisible(false);
         left.add(align(Widgets.fixHeight(quitLinkB, 40)));
