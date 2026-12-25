@@ -1,7 +1,7 @@
 package jp.bandsaw.monitor;
 
 /**
- * シンプルCPU通信で PLC とやり取りするデータの割り当てと、PLC からの指令の解釈（Android 非依存）。
+ * PLC とやり取りするデータ（シンプルCPU通信・SLMP で共通）の割り当てと、PLC からの指令の解釈（Android 非依存）。
  *
  * スマホ側デバイス（先頭 base, 初期値 D0）
  *   アプリ → PLC（PLC が「読出し」で取り込む, base+0〜base+19 の20点）
@@ -28,6 +28,14 @@ public final class PlcLink {
     private static final double[] MIN = {1000, 200, 50, 50, 1, 1, 1, 1, 0, 0};
     private static final double[] MAX = {30000, 3000, 3000, 3000, 60, 60, 60, 120, 40, 40};
 
+    /** PLC とやり取りする語の置き場所（SlmpServer: PLC が読みに来る ／ SlmpClient: アプリが読み書きしに行く） */
+    public interface Memory {
+        void setWords(int head, short[] w);
+        short getWord(int a);
+        /** PLC からの指令の語が届いた回数 */
+        int writeCount();
+    }
+
     public interface Actions {
         int start();
         int stop();
@@ -36,12 +44,12 @@ public final class PlcLink {
         int apply(Core.Config next);
     }
 
-    private final SlmpServer srv;
+    private final Memory srv;
     private final int base;
     private int prevCmd = -1;     // -1 = まだ一度も読んでいない
     private int accepted = 0, lastResult = 0;
 
-    public PlcLink(SlmpServer srv, int base) {
+    public PlcLink(Memory srv, int base) {
         this.srv = srv;
         this.base = base;
     }

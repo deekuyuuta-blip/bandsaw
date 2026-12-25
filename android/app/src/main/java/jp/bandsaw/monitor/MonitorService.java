@@ -31,17 +31,13 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * マイクで帯鋸の音を聞き続けるフォアグラウンドサービス。
  *
  *  ・監視中: マイクで音を聞いて判定し、注意・警報で通知・アラーム音・振動を出す。画面を消しても続ける。
- *  ・待機中: PLC 連携（PLC が読みに来る方式）のときだけ。マイクは止め、PLC からの読出しと指令
+ *  ・待機中: PLC 連携のときだけ。マイクは止め、PLC との通信と指令
  *            （開始・停止・帯鋸交換・警報確認・設定反映）を待ち受ける。
  */
 public class MonitorService extends Service {
@@ -80,7 +76,8 @@ public class MonitorService extends Service {
     private Vibrator vibrator;
     private MediaPlayer player;
     private PowerManager.WakeLock wakeLock;
-    private WifiManager.WifiLock wifiLock;
+    /** 画面が点いている間用（LOW_LATENCY）と、消えている間用（HIGH_PERF） */
+    private WifiManager.WifiLock wifiLock, wifiLockBg;
     private final Handler main = new Handler(Looper.getMainLooper());
     private Thread worker;
     private volatile boolean stopFlag;
@@ -104,11 +101,9 @@ public class MonitorService extends Service {
     private volatile long lastReqAt = 0;
     private volatile String lastPeer = "";
     private boolean serverReading = false;
-    // PLC: アプリから書込み
-    private final ExecutorService plcExec = Executors.newSingleThreadExecutor();
-    private final AtomicBoolean plcBusy = new AtomicBoolean(false);
-    private Slmp slmp;
-    private long plcFailSince = 0;
+    // PLC: アプリから読み書き（SLMP）
+    private SlmpClient client;
+    private WifiHold wifi;
 
     /** 待機中に PLC への状態更新と指令の確認をする（0.5秒ごと） */
     private final Runnable ticker = new Runnable() {
@@ -162,7 +157,7 @@ public class MonitorService extends Service {
                 if (goForeground()) {
                     setupLink();
                     if (link == null) {
-                        if (error == null) error = "PLC 待受を始められませんでした。設定の「PLC と連携する」と方式を確認してください。";
+                        if (error == null) error = "PLC との通信を始められませんでした。設定の「PLC と連携する」と方式を確認してください。";
                         quit();
                     } else {
                         getSystemService(NotificationManager.class).notify(ID_STATUS, statusNotification("待機中（PLC からの指令を待っています）"));
@@ -171,7 +166,7 @@ public class MonitorService extends Service {
                 break;
             case ACT_STOP:
                 stopMic();
-                if (link == null) quit();          // PLC 待受がなければ完全に止める
+                if (link == null || (plcCfg != null && !plcCfg.server && !plcCfg.commands)) quit();   // PLC から指令を受けないなら完全に止める
                 break;
             case ACT_QUIT: quit(); break;
             case ACT_LEARN:
@@ -235,7 +230,6 @@ public class MonitorService extends Service {
         closeLink();
         stopAlarmSound();
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
-        plcExec.shutdownNow();
         super.onDestroy();
     }
 
@@ -244,7 +238,7 @@ public class MonitorService extends Service {
         plcCfg = store.loadPlc();
         cfg = store.loadConfig();
         if (!plcCfg.on) { plcStatus = ""; return; }
-        if (!plcCfg.server) { plcStatus = "PLC に接続しています…"; plcOk = false; plcFailSince = 0; return; }
+        if (!plcCfg.server) { setupClient(); return; }
         if (server != null) return;
         try {
             server = new SlmpServer(plcCfg.port, (peer, cmd, sub, ok) -> {
@@ -256,10 +250,9 @@ public class MonitorService extends Service {
             link = new PlcLink(server, plcCfg.head);
             lastReqAt = 0;
             serverReading = false;
-            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-            wifiLock = wm.createWifiLock(Build.VERSION.SDK_INT >= 29 ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                    : WifiManager.WIFI_MODE_FULL_HIGH_PERF, "bandsaw:plc");
-            wifiLock.acquire();
+            holdWifiLock();
+            wifi = new WifiHold(this, "", "", "", m -> store.addEvent(System.currentTimeMillis(), "PLC", Double.NaN, m));
+            wifi.start();
             publishLink(null);
             main.removeCallbacks(ticker);
             main.post(ticker);
@@ -271,12 +264,46 @@ public class MonitorService extends Service {
         }
     }
 
+    /** SLMP: アプリから PLC へ読み書きしに行く（SLMPモニタと同じ方法） */
+    private void setupClient() {
+        if (client != null) return;
+        final Store.Plc p = plcCfg;
+        SlmpClient.Listener log = m -> store.addEvent(System.currentTimeMillis(), "PLC", Double.NaN, m);
+        wifi = new WifiHold(this, p.host, p.ssid, p.wifiPass, log);
+        wifi.start();
+        client = new SlmpClient(new Slmp(p.host, p.port, p.udp, p.ascii, wifi), p.dev, p.head, p.password, p.commands, log);
+        link = new PlcLink(client, 0);
+        holdWifiLock();
+        publishLink(null);
+        client.start();
+        main.removeCallbacks(ticker);
+        main.post(ticker);
+    }
+
+    private void holdWifiLock() {
+        WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+        wifiLock = wm.createWifiLock(Build.VERSION.SDK_INT >= 29 ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                : WifiManager.WIFI_MODE_FULL_HIGH_PERF, "bandsaw:plc");
+        wifiLock.acquire();
+        wifiLockBg = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "bandsaw:plc-bg");
+        wifiLockBg.acquire();
+    }
+
     private void closeLink() {
         if (server != null) { server.close(); server = null; }
         link = null;
-        if (slmp != null) { final Slmp s = slmp; plcExec.submit(s::close); slmp = null; }
+        final WifiHold w = wifi;
+        if (client != null) {                         // 「停止」を書いて終わる。回線はそのあと離す
+            final SlmpClient c = client;
+            c.close();
+            new Thread(() -> { c.join(8000); if (w != null) w.close(); }, "slmp-close").start();
+        } else if (w != null) w.close();
+        client = null;
+        wifi = null;
         if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
         wifiLock = null;
+        if (wifiLockBg != null && wifiLockBg.isHeld()) wifiLockBg.release();
+        wifiLockBg = null;
         plcStatus = "";
         plcOk = false;
     }
@@ -314,7 +341,6 @@ public class MonitorService extends Service {
         acknowledge();
         if (judge != null) store.saveBlade(judge.blade);
         history(this).flush();
-        if (plcCfg != null && plcCfg.on && !plcCfg.server) sendPlc(null, true);   // 書込み方式: 「停止」を書いて終わる
         if (link != null) {
             publishLink(null);
             getSystemService(NotificationManager.class).notify(ID_STATUS, statusNotification("待機中（PLC からの指令を待っています）"));
@@ -407,6 +433,8 @@ public class MonitorService extends Service {
         l.publish(stateCode(r), heartbeat.incrementAndGet() & 0x7FFF,
                 x10(r == null ? Double.NaN : r.avg), x10(r == null ? Double.NaN : r.score),
                 alarming, (int) Math.round(learnProgress * 100), running, c);
+        SlmpClient sc = client;
+        if (sc != null) { plcOk = sc.ok(); plcStatus = sc.status(); return; }
         long now = System.currentTimeMillis();
         long age = now - lastReqAt;
         if (lastReqAt == 0) {
@@ -441,54 +469,6 @@ public class MonitorService extends Service {
             }
         } catch (Exception ignored) { }
         return null;
-    }
-
-    // ------------------------------------------------------------ 書込み方式（アプリ → PLC）
-    private void bindToWifi() {
-        try {
-            android.net.ConnectivityManager cm = getSystemService(android.net.ConnectivityManager.class);
-            for (android.net.Network n : cm.getAllNetworks()) {
-                android.net.NetworkCapabilities nc = cm.getNetworkCapabilities(n);
-                if (nc != null && nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) {
-                    cm.bindProcessToNetwork(n);
-                    return;
-                }
-            }
-            cm.bindProcessToNetwork(null);
-        } catch (Exception ignored) { }
-    }
-
-    /** D(n)=状態 / D(n+1)=生存カウンタ / D(n+2)=平均×10 / D(n+3)=瞬時×10 / D(n+4)=未確認の警報 */
-    private void sendPlc(Core.Result r, boolean stopping) {
-        if (plcCfg == null || !plcCfg.on || plcCfg.server) return;
-        if (!stopping && !plcBusy.compareAndSet(false, true)) return;
-        final short[] w = {(short) (stopping ? 0 : stateCode(r)), (short) (heartbeat.incrementAndGet() & 0x7FFF),
-                x10(r == null ? Double.NaN : r.avg), x10(r == null ? Double.NaN : r.score), (short) (alarming && !stopping ? 1 : 0)};
-        final Store.Plc pc = plcCfg;
-        Runnable job = () -> {
-            try {
-                if (slmp == null) { bindToWifi(); slmp = new Slmp(pc.host, pc.port, pc.udp); }
-                slmp.writeWords(pc.dev, pc.head, w);
-                if (!plcOk) store.addEvent(System.currentTimeMillis(), "PLC", Double.NaN, "PLC に接続しました（" + pc.host + " " + pc.headName() + "〜）");
-                plcOk = true;
-                plcFailSince = 0;
-                plcStatus = "PLC 送信中: " + pc.host + ":" + pc.port + (pc.udp ? " UDP " : " TCP ") + pc.headName() + "〜";
-            } catch (Exception e) {
-                long now = System.currentTimeMillis();
-                if (plcOk || plcFailSince == 0) {
-                    plcFailSince = now;
-                    store.addEvent(now, "PLC", Double.NaN, "PLC に送れません: " + e.getMessage());
-                }
-                plcOk = false;
-                plcStatus = "PLC に送れません（" + e.getMessage() + "）。再接続を続けます";
-                try { Thread.sleep(1000); } catch (InterruptedException ignored) { }
-            } finally {
-                plcBusy.set(false);
-            }
-        };
-        if (stopping) {
-            try { plcExec.submit(job).get(3, TimeUnit.SECONDS); } catch (Exception ignored) { }
-        } else plcExec.submit(job);
     }
 
     // ------------------------------------------------------------ 音声ループ
@@ -566,7 +546,7 @@ public class MonitorService extends Service {
                         while (!history.isEmpty() && history.peekFirst()[0] < now - 15 * 60 * 1000) history.removeFirst();
                     }
                     for (String e : evs) handleEvent(e, r, now);
-                    if (link != null) publishLink(r); else sendPlc(r, false);
+                    publishLink(r);
                     if (!evs.isEmpty() || (judge.blade.learning && ++saveCnt % 120 == 0)) store.saveBlade(judge.blade);
                     if (now - lastStatusUpdate > 5000) {
                         lastStatusUpdate = now;

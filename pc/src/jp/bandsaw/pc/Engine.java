@@ -4,6 +4,7 @@ import jp.bandsaw.monitor.Core;
 import jp.bandsaw.monitor.HistoryStore;
 import jp.bandsaw.monitor.PlcLink;
 import jp.bandsaw.monitor.Slmp;
+import jp.bandsaw.monitor.SlmpClient;
 import jp.bandsaw.monitor.SlmpServer;
 
 import java.io.File;
@@ -11,19 +12,17 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * PC 版の監視エンジン（Android 版 MonitorService と同じ動き）。
  *  ・監視: 音声入力 → 判定（Core）→ 注意・警報
- *  ・PLC: 待受（シンプルCPU通信で PLC が読みに来る・指令を受ける）または PLC へ書込み
+ *  ・PLC: 待受（シンプルCPU通信で PLC が読みに来る・指令を受ける）または PC から PLC へ読み書き（SLMP）
  *  ・履歴: 5秒ごとに60日分（HistoryStore）
- * PLC 待受はアプリを開いている間ずっと動く（監視を止めても PLC から開始できる）。
+ * PLC との通信はアプリを開いている間ずっと動く（監視を止めても PLC から開始できる）。
  */
 public final class Engine {
     public interface Listener {
@@ -69,12 +68,7 @@ public final class Engine {
     private volatile long lastReqAt = 0;
     private volatile String lastPeer = "";
     private boolean serverReading = false;
-    private final ExecutorService plcExec = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "plc-client"); t.setDaemon(true); return t;
-    });
-    private final AtomicBoolean plcBusy = new AtomicBoolean(false);
-    private Slmp slmp;
-    private long plcFailSince = 0;
+    private SlmpClient client, closing;
     private int lastLoggedAccept = -1;
 
     public Engine(Settings s) {
@@ -109,7 +103,16 @@ public final class Engine {
     public synchronized void restartLink() {
         closeLink();
         if (!settings.plcOn) return;
-        if (!settings.plcServer) { plcStatus = "PLC に接続しています…"; plcOk = false; plcFailSince = 0; return; }
+        if (!settings.plcServer) {            // SLMPモニタと同じ: PC から PLC へ読み書きしに行く
+            client = new SlmpClient(new Slmp(settings.plcHost, settings.plcPort, settings.plcUdp, settings.plcAscii, null),
+                    settings.plcDev, settings.plcHead, settings.plcPassword, settings.plcCommands,
+                    m -> events.add(System.currentTimeMillis(), "PLC", Double.NaN, m));
+            link = new PlcLink(client, 0);
+            publishLink(null);
+            client.start();
+            notifyUi();
+            return;
+        }
         try {
             server = new SlmpServer(settings.plcPort, (peer, cmd, sub, ok) -> {
                 lastReqAt = System.currentTimeMillis();
@@ -133,7 +136,7 @@ public final class Engine {
     private void closeLink() {
         if (server != null) { server.close(); server = null; }
         link = null;
-        if (slmp != null) { final Slmp s = slmp; plcExec.submit(s::close); slmp = null; }
+        if (client != null) { client.close(); closing = client; client = null; }   // 「停止」を書いて終わる
         plcStatus = "";
         plcOk = false;
     }
@@ -192,7 +195,6 @@ public final class Engine {
         acknowledge();
         if (judge != null) settings.saveBlade(judge.blade);
         history.flush();
-        if (settings.plcOn && !settings.plcServer) sendPlc(null, true);
         publishLink(null);
         notifyUi();
     }
@@ -201,7 +203,7 @@ public final class Engine {
         stop();
         synchronized (this) { closeLink(); }
         ticker.shutdownNow();
-        plcExec.shutdownNow();
+        if (closing != null) closing.join(3000);
         sound.stopSound();
     }
 
@@ -297,7 +299,7 @@ public final class Engine {
         }
         if (r.ready) history.add(now, r.score, r.avg, stateCode(r));
         for (String e : evs) handleEvent(e, r, now);
-        if (link != null) publishLink(r); else sendPlc(r, false);
+        publishLink(r);
         if (!evs.isEmpty() || (j.blade.learning && now - lastPersist > 60_000)) { settings.saveBlade(j.blade); lastPersist = now; }
         notifyUi();
     }
@@ -407,6 +409,8 @@ public final class Engine {
         l.publish(stateCode(r), heartbeat.incrementAndGet() & 0x7FFF,
                 x10(r == null ? Double.NaN : r.avg), x10(r == null ? Double.NaN : r.score),
                 alarming, (int) Math.round(learnProgress * 100), running, cfg);
+        SlmpClient sc = client;
+        if (sc != null) { plcOk = sc.ok(); plcStatus = sc.status(); return; }
         long now = System.currentTimeMillis();
         long age = now - lastReqAt;
         if (lastReqAt == 0) {
@@ -423,40 +427,5 @@ public final class Engine {
             if (serverReading) events.add(now, "PLC", Double.NaN, "PLC からの読出しが途絶えました");
             serverReading = false;
         }
-    }
-
-    /** 書込み方式: D(n)=状態 / D(n+1)=生存カウンタ / D(n+2)=平均×10 / D(n+3)=瞬時×10 / D(n+4)=未確認の警報 */
-    private void sendPlc(Core.Result r, boolean stopping) {
-        if (!settings.plcOn || settings.plcServer) return;
-        if (!stopping && !plcBusy.compareAndSet(false, true)) return;
-        final short[] w = {(short) (stopping ? 0 : stateCode(r)), (short) (heartbeat.incrementAndGet() & 0x7FFF),
-                x10(r == null ? Double.NaN : r.avg), x10(r == null ? Double.NaN : r.score), (short) (alarming && !stopping ? 1 : 0)};
-        final String host = settings.plcHost, dev = settings.plcDev, headName = settings.plcHeadName();
-        final int port = settings.plcPort, head = settings.plcHead;
-        final boolean udp = settings.plcUdp;
-        Runnable job = () -> {
-            try {
-                if (slmp == null) slmp = new Slmp(host, port, udp);
-                slmp.writeWords(dev, head, w);
-                if (!plcOk) events.add(System.currentTimeMillis(), "PLC", Double.NaN, "PLC に接続しました（" + host + " " + headName + "〜）");
-                plcOk = true;
-                plcFailSince = 0;
-                plcStatus = "PLC 送信中: " + host + ":" + port + (udp ? " UDP " : " TCP ") + headName + "〜";
-            } catch (Exception e) {
-                long now = System.currentTimeMillis();
-                if (plcOk || plcFailSince == 0) {
-                    plcFailSince = now;
-                    events.add(now, "PLC", Double.NaN, "PLC に送れません: " + e.getMessage());
-                }
-                plcOk = false;
-                plcStatus = "PLC に送れません（" + e.getMessage() + "）。再接続を続けます";
-                try { Thread.sleep(1000); } catch (InterruptedException ignored) { }
-            } finally {
-                plcBusy.set(false);
-            }
-        };
-        if (stopping) {
-            try { plcExec.submit(job).get(3, TimeUnit.SECONDS); } catch (Exception ignored) { }
-        } else plcExec.submit(job);
     }
 }

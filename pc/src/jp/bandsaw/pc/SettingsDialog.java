@@ -15,6 +15,7 @@ import javax.swing.JFileChooser;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JPasswordField;
 import javax.swing.JRadioButton;
 import javax.swing.JScrollPane;
 import javax.swing.JTabbedPane;
@@ -39,10 +40,13 @@ final class SettingsDialog extends JDialog {
     private final JCheckBox sound = new JCheckBox("注意・警報でサイレンを鳴らす"), toFront = new JCheckBox("注意・警報で画面を手前に出す"),
             autoStart = new JCheckBox("アプリを開いたら自動で監視を始める");
     private final JCheckBox plcOn = new JCheckBox("PLC と連携する");
-    private final JRadioButton mServer = new JRadioButton("PLC が読みに来る（シンプルCPU通信）おすすめ"),
-            mClient = new JRadioButton("PC から PLC に書き込む（PLC 側で RUN中書込みの許可が必要）");
+    private final JRadioButton mServer = new JRadioButton("PLC が読みに来る（シンプルCPU通信）"),
+            mClient = new JRadioButton("PC から PLC へ読み書きしに行く（SLMP・SLMPモニタと同じ）");
     private final JTextField port = new JTextField(6), head = new JTextField(6), host = new JTextField(14), dev = new JTextField(4);
-    private final JCheckBox udp = new JCheckBox("UDP で送る（チェックなしは TCP）");
+    private final JCheckBox udp = new JCheckBox("UDP で送る（チェックなしは TCP）"),
+            ascii = new JCheckBox("交信データコード ASCII（チェックなしはバイナリ。GX Works の設定に合わせる）"),
+            cmds = new JCheckBox("PLC からの指令も受ける（開始・停止・帯鋸交換など）");
+    private final JPasswordField pw = new JPasswordField(14);
     private final JTextArea map = new JTextArea();
     private final JLabel headLabel = new JLabel(), portLabel = new JLabel();
     private final JComponent[] clientOnly;
@@ -117,6 +121,9 @@ final class SettingsDialog extends JDialog {
         host.setText(s.plcHost);
         dev.setText(s.plcDev);
         udp.setSelected(s.plcUdp);
+        ascii.setSelected(s.plcAscii);
+        cmds.setSelected(s.plcCommands);
+        pw.setText(s.plcPassword);
         y = 0;
         addFull(p4, y++, plcOn);
         addFull(p4, y++, mServer);
@@ -124,11 +131,15 @@ final class SettingsDialog extends JDialog {
         addNote(p4, y++, "この PC の IP: " + Net.ipList() + "（PLC の交信先に登録します。PC は固定IPにしてください）");
         addRow(p4, y++, portLabel, port);
         addRow(p4, y++, headLabel, head);
-        JLabel hl = new JLabel("PLC の IP アドレス"), dl = new JLabel("書き込む先頭デバイス（D / W / R / ZR）");
+        JLabel hl = new JLabel("PLC の IP アドレス"), dl = new JLabel("先頭デバイス（D / W / R / ZR）"),
+                pl = new JLabel("リモートパスワード（使っていなければ空欄。この PC に保存します）");
         addRow(p4, y++, hl, host);
         addRow(p4, y++, dl, dev);
         addFull(p4, y++, udp);
-        clientOnly = new JComponent[]{hl, host, dl, dev, udp};
+        addFull(p4, y++, ascii);
+        addFull(p4, y++, cmds);
+        addRow(p4, y++, pl, pw);
+        clientOnly = new JComponent[]{hl, host, dl, dev, udp, ascii, cmds, pl, pw};
         map.setEditable(false);
         map.setFont(Theme.font(12f));
         map.setOpaque(false);
@@ -136,7 +147,8 @@ final class SettingsDialog extends JDialog {
         gc.gridx = 0; gc.gridy = y; gc.gridwidth = 2; gc.anchor = GridBagConstraints.WEST; gc.insets = new Insets(6, 4, 4, 4);
         p4.add(map, gc);
         mServer.addActionListener(a -> { head.setText("0"); applyMode(); });
-        mClient.addActionListener(a -> { head.setText("1000"); applyMode(); });
+        mClient.addActionListener(a -> { head.setText("9500"); cmds.setSelected(true); applyMode(); });
+        cmds.addActionListener(a -> applyMode());
         applyMode();
         tabs.addTab("PLC", wrap(p4));
 
@@ -158,11 +170,11 @@ final class SettingsDialog extends JDialog {
         boolean sv = mServer.isSelected();
         for (JComponent c : clientOnly) c.setVisible(!sv);
         portLabel.setText(sv ? "待ち受けるポート番号（TCP・UDP 両方）" : "PLC のポート番号");
-        headLabel.setText(sv ? "先頭デバイス（PC 側の D 番号。40語使う）" : "先頭番号（W は16進。連続5語に書く）");
-        map.setText(sv
-                ? "PC→PLC（読出し20点）\n +0 状態（0停止/待機 1準備中 2平常 3学習中 4注意 5警報）\n +1 生存カウンタ ／ +2 平均×10 ／ +3 瞬時×10 ／ +4 未確認の警報\n"
+        headLabel.setText(sv ? "先頭デバイス（PC 側の D 番号。40語使う）" : cmds.isSelected() ? "先頭番号（W は16進。空いている40語）" : "先頭番号（W は16進。連続5語に書く）");
+        map.setText(sv || cmds.isSelected()
+                ? "PC→PLC（20語）\n +0 状態（0停止/待機 1準備中 2平常 3学習中 4注意 5警報）\n +1 生存カウンタ ／ +2 平均×10 ／ +3 瞬時×10 ／ +4 未確認の警報\n"
                 + " +5 指令の受付カウンタ ／ +6 結果（0=OK）／ +7 学習% ／ +8 監視中\n +10〜+19 今の設定値\n"
-                + "PLC→PC（書込み20点）\n +20 指令 .0開始 .1停止 .2帯鋸交換 .3警報確認 .4設定反映\n +21〜+30 新しい設定値"
+                + "PLC→PC（20語。PLC のラダーが書き、PC は読むだけ）\n +20 指令 .0開始 .1停止 .2帯鋸交換 .3警報確認 .4設定反映\n +21〜+30 新しい設定値"
                 : " +0 状態（0停止 1準備中 2平常 3学習中 4注意 5警報）\n +1 生存カウンタ（0.5秒ごとに+1）\n +2 30秒平均×10 ／ +3 瞬時×10\n +4 未確認の警報（1=鳴動中）");
         revalidate();
         repaint();
@@ -192,6 +204,9 @@ final class SettingsDialog extends JDialog {
         s.plcServer = mServer.isSelected();
         s.plcUdp = udp.isSelected();
         s.plcHost = host.getText().trim();
+        s.plcAscii = ascii.isSelected();
+        s.plcCommands = cmds.isSelected();
+        s.plcPassword = new String(pw.getPassword());
         String dv = dev.getText().trim().toUpperCase(Locale.ROOT);
         boolean okDev = false;
         for (String d0 : Slmp.DEVICES) if (d0.equals(dv)) okDev = true;

@@ -80,10 +80,15 @@ public final class Store {
     // ---------------- PLC（SLMP）
     public static final class Plc {
         public boolean on = false, udp = true;
-        /** true: PLC が読みに来る（シンプルCPU通信, アプリは SLMP サーバー）／ false: アプリから PLC に書き込む */
+        /** true: PLC が読みに来る（シンプルCPU通信, アプリは SLMP サーバー）／ false: アプリから PLC へ読み書きしに行く（SLMP） */
         public boolean server = true;
         public String host = "192.168.3.39", dev = "D";
         public int port = 5000, head = 0;
+        // ---- SLMP（アプリから読み書き）だけで使う
+        public boolean ascii = false;
+        /** 指令の20語も読む（false: 状態5語を書くだけ＝以前の動き） */
+        public boolean commands = true;
+        public String password = "", ssid = "", wifiPass = "";
 
         /** 画面表示用の先頭デバイス名（W は16進表記） */
         public String headName() {
@@ -100,12 +105,20 @@ public final class Store {
         p.port = sp.getInt("plcPort", p.port);
         p.dev = sp.getString("plcDev", p.dev);
         p.head = sp.getInt("plcHead", p.head);
+        p.ascii = sp.getBoolean("plcAscii", false);
+        // 以前の版で「書き込む」方式を使っていた人は、書く範囲が5語から広がらないようにする
+        p.commands = sp.getBoolean("plcCommands", p.server || !sp.contains("plcServer"));
+        p.password = sp.getString("plcPassword", "");
+        p.ssid = sp.getString("plcSsid", "");
+        p.wifiPass = sp.getString("plcWifiPass", "");
         return p;
     }
 
     public void savePlc(Plc p) {
         sp.edit().putBoolean("plcOn", p.on).putBoolean("plcServer", p.server).putBoolean("plcUdp", p.udp).putString("plcHost", p.host)
-                .putInt("plcPort", p.port).putString("plcDev", p.dev).putInt("plcHead", p.head).apply();
+                .putInt("plcPort", p.port).putString("plcDev", p.dev).putInt("plcHead", p.head)
+                .putBoolean("plcAscii", p.ascii).putBoolean("plcCommands", p.commands).putString("plcPassword", p.password)
+                .putString("plcSsid", p.ssid).putString("plcWifiPass", p.wifiPass).apply();
     }
 
     // ---------------- 帯鋸の基準

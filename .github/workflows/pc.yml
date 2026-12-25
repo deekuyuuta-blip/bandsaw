@@ -7,6 +7,7 @@ on:
       - "pc/**"
       - "android/app/src/main/java/jp/bandsaw/monitor/Core.java"
       - "android/app/src/main/java/jp/bandsaw/monitor/Slmp.java"
+      - "android/app/src/main/java/jp/bandsaw/monitor/SlmpClient.java"
       - "android/app/src/main/java/jp/bandsaw/monitor/SlmpServer.java"
       - "android/app/src/main/java/jp/bandsaw/monitor/PlcLink.java"
       - "android/app/src/main/java/jp/bandsaw/monitor/HistoryStore.java"
@@ -33,7 +34,7 @@ jobs:
           set -o pipefail
           M=android/app/src/main/java/jp/bandsaw/monitor
           mkdir -p out build
-          if ! javac --release 17 -encoding UTF-8 -d out $M/Core.java $M/Slmp.java $M/SlmpServer.java $M/PlcLink.java $M/HistoryStore.java pc/src/jp/bandsaw/pc/*.java 2>&1 | tee javac.log; then
+          if ! javac --release 17 -encoding UTF-8 -d out $M/Core.java $M/Slmp.java $M/SlmpClient.java $M/SlmpServer.java $M/PlcLink.java $M/HistoryStore.java pc/src/jp/bandsaw/pc/*.java 2>&1 | tee javac.log; then
             grep -E "error" -A3 javac.log | head -60 | while IFS= read -r l; do echo "::error::$l"; done
             exit 1
           fi

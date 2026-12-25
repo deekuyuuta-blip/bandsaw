@@ -73,6 +73,22 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------ 画面の組み立て
     private int px(float v) { return Math.round(v * dp); }
 
+    private CheckBox check(String s, boolean on) {
+        CheckBox c = new CheckBox(this);
+        c.setText(s);
+        c.setTextColor(Ui.FG);
+        c.setChecked(on);
+        return c;
+    }
+
+    private EditText secret(String s) {
+        EditText e = new EditText(this);
+        e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        e.setText(s);
+        e.setTextColor(Ui.FG);
+        return e;
+    }
+
     private TextView tv(String s, float sp, int color, boolean bold) {
         TextView t = new TextView(this);
         t.setText(s);
@@ -441,8 +457,8 @@ public class MainActivity extends Activity {
         android.widget.RadioButton mServer = new android.widget.RadioButton(this), mClient = new android.widget.RadioButton(this);
         mServer.setId(View.generateViewId());
         mClient.setId(View.generateViewId());
-        mServer.setText("PLC が読みに来る（シンプルCPU通信）おすすめ");
-        mClient.setText("アプリから PLC に書き込む（RUN中書込みの許可が必要）");
+        mServer.setText("PLC が読みに来る（シンプルCPU通信）");
+        mClient.setText("アプリから PLC へ読み書きしに行く（SLMP・SLMPモニタと同じ）");
         mServer.setTextColor(Ui.FG);
         mClient.setTextColor(Ui.FG);
         mode.addView(mServer);
@@ -471,7 +487,19 @@ public class MainActivity extends Activity {
         udp.setTextColor(Ui.FG);
         udp.setChecked(pc.udp);
         l.addView(udp);
-        TextView devLabel = tv("書き込む先頭デバイス（D / W / R / ZR）", 12, Ui.MUTED, false);
+        CheckBox ascii = check("交信データコード ASCII（チェックなしはバイナリ。GX Works の設定に合わせる）", pc.ascii);
+        CheckBox cmds = check("PLC からの指令も受ける（開始・停止・帯鋸交換など）", pc.commands);
+        TextView pwLabel = tv("リモートパスワード（PLC で使っていないなら空欄。このスマホに保存します）", 12, Ui.MUTED, false);
+        EditText pw = secret(pc.password);
+        TextView ssidLabel = tv("つなぐ Wi-Fi の名前 SSID（空欄なら今の Wi-Fi を使う。Android 10 以降）", 12, Ui.MUTED, false);
+        EditText ssid = new EditText(this);
+        ssid.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        ssid.setText(pc.ssid); ssid.setTextColor(Ui.FG); ssid.setTypeface(Typeface.MONOSPACE);
+        TextView wpLabel = tv("Wi-Fi のパスワード（このスマホに保存します）", 12, Ui.MUTED, false);
+        EditText wp = secret(pc.wifiPass);
+        View[] clientOnly = {ascii, cmds, pwLabel, pw, ssidLabel, ssid, wpLabel, wp};
+        for (View x : clientOnly) l.addView(x, lp(-1, -2, 0, x instanceof TextView && !(x instanceof EditText) ? 6 : 0));
+        TextView devLabel = tv("先頭デバイス（D / W / R / ZR）", 12, Ui.MUTED, false);
         l.addView(devLabel, lp(-1, -2, 0, 8));
         EditText dev = new EditText(this);
         dev.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
@@ -490,18 +518,21 @@ public class MainActivity extends Activity {
             boolean sv0 = isServer[0];
             int vis = sv0 ? View.GONE : View.VISIBLE;
             ipLabel.setVisibility(vis); ip.setVisibility(vis); udp.setVisibility(vis); devLabel.setVisibility(vis); dev.setVisibility(vis);
+            for (View x : clientOnly) x.setVisibility(vis);
             ipInfo.setVisibility(sv0 ? View.VISIBLE : View.GONE);
             portLabel.setText(sv0 ? "待ち受けるポート番号（TCP・UDP 両方。PLC の交信先ポートと同じ値）" : "PLC のポート番号（PLC のパラメータで開けたもの）");
-            headLabel.setText(sv0 ? "先頭デバイス（スマホ側の D 番号。ここから40語を使います）" : "先頭番号（W は16進。ここから連続5語を書き込みます）");
-            mapTv.setText(sv0
-                    ? "アプリ→PLC（読出し20点）\n+0 状態（0停止/待機 1準備中 2平常 3学習中 4注意 5警報）\n+1 生存カウンタ ／ +2 平均×10 ／ +3 瞬時×10 ／ +4 未確認の警報\n+5 指令の受付カウンタ ／ +6 結果（0=OK）／ +7 学習% ／ +8 監視中\n+10〜+19 今の設定値\nPLC→アプリ（書込み20点）\n+20 指令 .0開始 .1停止 .2帯鋸交換 .3警報確認 .4設定反映\n+21〜+30 新しい設定値"
+            headLabel.setText(sv0 ? "先頭デバイス（スマホ側の D 番号。ここから40語を使います）" : cmds.isChecked() ? "先頭番号（W は16進。ここから40語。+0〜+19 に書き、+20〜+39 を読みます。空いている番号にしてください）" : "先頭番号（W は16進。ここから連続5語を書き込みます）");
+            mapTv.setText(sv0 || cmds.isChecked()
+                    ? "アプリ→PLC（20語）\n+0 状態（0停止/待機 1準備中 2平常 3学習中 4注意 5警報）\n+1 生存カウンタ ／ +2 平均×10 ／ +3 瞬時×10 ／ +4 未確認の警報\n+5 指令の受付カウンタ ／ +6 結果（0=OK）／ +7 学習% ／ +8 監視中\n+10〜+19 今の設定値\nPLC→アプリ（20語）\n+20 指令 .0開始 .1停止 .2帯鋸交換 .3警報確認 .4設定反映\n+21〜+30 新しい設定値"
                     : "+0 状態（0停止 1準備中 2平常 3学習中 4注意 5警報）\n+1 生存カウンタ（0.5秒ごとに+1）\n+2 30秒平均×10 ／ +3 瞬時×10\n+4 未確認の警報（1=鳴動中）");
         };
         head.setText(!pc.server && "W".equalsIgnoreCase(pc.dev) ? Integer.toHexString(pc.head).toUpperCase() : String.valueOf(pc.head));
         applyMode.run();
+        cmds.setOnCheckedChangeListener((g, on) -> applyMode.run());
         mode.setOnCheckedChangeListener((g, id) -> {
             isServer[0] = id == mServer.getId();
-            head.setText(isServer[0] ? "0" : "1000");
+            head.setText(isServer[0] ? "0" : "9500");
+            if (!isServer[0]) cmds.setChecked(true);
             applyMode.run();
         });
 
@@ -531,6 +562,11 @@ public class MainActivity extends Activity {
                     np.dev = okDev ? dv : "D";
                     try { np.port = Integer.parseInt(port.getText().toString().trim()); } catch (NumberFormatException e) { np.port = pc.port; }
                     try { np.head = Integer.parseInt(head.getText().toString().trim(), (!np.server && "W".equals(np.dev)) ? 16 : 10); } catch (NumberFormatException e) { np.head = pc.head; }
+                    np.ascii = ascii.isChecked();
+                    np.commands = cmds.isChecked();
+                    np.password = pw.getText().toString();
+                    np.ssid = ssid.getText().toString().trim();
+                    np.wifiPass = wp.getText().toString();
                     if (np.server) np.head = Math.max(0, Math.min(SlmpServer.MEM - 5, np.head));
                     store.savePlc(np);
                     // 動いていれば新しい設定でやり直す（監視中なら監視、待機中なら待機に戻す）
@@ -539,9 +575,9 @@ public class MainActivity extends Activity {
                         MonitorService.send(this, MonitorService.ACT_QUIT);
                         h.postDelayed(() -> {
                             if (wasRunning) requestAndSend(MonitorService.ACT_START);
-                            else if (np.on && np.server) requestAndSend(MonitorService.ACT_STANDBY);
+                            else if (np.on && (np.server || np.commands)) requestAndSend(MonitorService.ACT_STANDBY);
                         }, 1500);
-                    } else if (np.on && np.server) {
+                    } else if (np.on && (np.server || np.commands)) {
                         h.postDelayed(() -> requestAndSend(MonitorService.ACT_STANDBY), 300);
                     }
                     refresh();
@@ -597,7 +633,7 @@ public class MainActivity extends Activity {
         prog.setProgress((int) Math.round(MonitorService.learnProgress * 100));
 
         Store.Plc pcNow = store.loadPlc();
-        boolean serverMode = pcNow.on && pcNow.server;
+        boolean serverMode = pcNow.on && (pcNow.server || pcNow.commands);
         standbyBtn.setVisibility(!MonitorService.alive && serverMode ? View.VISIBLE : View.GONE);
         quitBtn.setVisibility(MonitorService.alive && !MonitorService.running ? View.VISIBLE : View.GONE);
         if (!MonitorService.running && MonitorService.alive) {
@@ -615,7 +651,7 @@ public class MainActivity extends Activity {
             else if (pc.server) {
                 String ip0 = MonitorService.wifiIp(this);
                 plcTv.setText("PLC: 監視開始で待ち受けます（このスマホ " + (ip0 == null ? "Wi-Fi 未接続" : ip0) + " ポート " + pc.port + "・D" + pc.head + "〜D" + (pc.head + 39) + "）");
-            } else plcTv.setText("PLC: 監視開始で " + pc.host + " の " + pc.headName() + "〜 に書き込みます");
+            } else plcTv.setText("PLC: 監視開始で " + pc.host + " の " + pc.headName() + "〜 と通信します（SLMP）");
             plcTv.setTextColor(Ui.MUTED);
         } else {
             micTv.setText("マイク: " + MonitorService.micInfo);

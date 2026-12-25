@@ -40,6 +40,9 @@ public final class Settings {
     public boolean plcOn = false, plcServer = true, plcUdp = true;
     public String plcHost = "192.168.3.39", plcDev = "D";
     public int plcPort = 5000, plcHead = 0;
+    /** SLMP（PC から読み書き）だけで使う。plcCommands=false は状態5語を書くだけ（以前の動き） */
+    public boolean plcAscii = false, plcCommands = true;
+    public String plcPassword = "";
     // ---- 起動時
     public boolean autoStart = false;
 
@@ -105,6 +108,10 @@ public final class Settings {
         plcDev = p.getProperty("plcDev", plcDev);
         plcPort = integer("plcPort", plcPort);
         plcHead = integer("plcHead", plcHead);
+        plcAscii = bool("plcAscii", plcAscii);
+        // 以前の版で「書き込む」方式を使っていた人は、書く範囲が5語から広がらないようにする
+        plcCommands = bool("plcCommands", plcServer);
+        plcPassword = p.getProperty("plcPassword", "");
         autoStart = bool("autoStart", autoStart);
     }
 
@@ -146,6 +153,9 @@ public final class Settings {
         p.setProperty("plcDev", plcDev);
         p.setProperty("plcPort", String.valueOf(plcPort));
         p.setProperty("plcHead", String.valueOf(plcHead));
+        p.setProperty("plcAscii", String.valueOf(plcAscii));
+        p.setProperty("plcCommands", String.valueOf(plcCommands));
+        p.setProperty("plcPassword", plcPassword);
         p.setProperty("autoStart", String.valueOf(autoStart));
         try (OutputStreamWriter w = new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8)) {
             p.store(w, "BandsawMonitor settings");

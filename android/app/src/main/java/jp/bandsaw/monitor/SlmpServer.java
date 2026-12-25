@@ -24,7 +24,7 @@ import java.util.List;
  *   それ以外は終了コード C059（コマンド未対応）
  * ワードデバイス（D, W, R, ZR）はすべて同じメモリ（0〜MEM-1 番地）として扱う。
  */
-public final class SlmpServer {
+public final class SlmpServer implements PlcLink.Memory {
     public static final int MEM = 1024;
 
     public interface Listener {
@@ -36,7 +36,7 @@ public final class SlmpServer {
     /** PLC からの書込み（1401）を受けた回数 */
     private volatile int writes = 0;
 
-    public int writeCount() { return writes; }
+    @Override public int writeCount() { return writes; }
     private final Listener listener;
     private volatile boolean stop;
     private DatagramSocket udp;
@@ -50,13 +50,13 @@ public final class SlmpServer {
     }
 
     /** アプリ側から状態を書き込む */
-    public void setWords(int head, short[] w) {
+    @Override public void setWords(int head, short[] w) {
         synchronized (mem) {
             for (int i = 0; i < w.length; i++) if (head + i >= 0 && head + i < MEM) mem[head + i] = w[i];
         }
     }
 
-    public short getWord(int a) {
+    @Override public short getWord(int a) {
         synchronized (mem) { return (a >= 0 && a < MEM) ? mem[a] : 0; }
     }
 

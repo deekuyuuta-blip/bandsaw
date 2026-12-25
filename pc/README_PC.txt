@@ -20,7 +20,8 @@
   ・グラフは 15分〜7日で切り替え、「前へ」で60日前までさかのぼれます。CSV で保存できます
 
 PLC 連携（三菱 SLMP）
-  ・おすすめ: 「PLC が読みに来る（シンプルCPU通信）」。PC は固定IPにして、PLC の交信先に登録
+  ・「PC から PLC へ読み書きしに行く（SLMP）」: PC から PLC へ読み書きしに行く。PLC の IP・ポート・交信データコード・先頭番号を入れる
+  ・「PLC が読みに来る（シンプルCPU通信）」。PC は固定IPにして、PLC の交信先に登録
   ・データの割り当て・ラダー例: https://github.com/deekuyuuta-blip/bandsaw/blob/main/docs/PLC接続.md
 
 保存場所
